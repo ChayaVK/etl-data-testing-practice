@@ -1,0 +1,36 @@
+name: Data checks
+
+on:
+  push:
+  schedule:
+    - cron: "30 2 * * *"       # every day at 02:30 UTC, after the nightly load
+  workflow_dispatch:
+
+jobs:
+  data-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test libraries
+        run: pip install -r part6/requirements.txt
+
+      - name: Build the source data and run the nightly load
+        run: |
+          python bank/build_bank.py
+          python bank/etl.py
+
+      - name: Run the data checks
+        working-directory: part6
+        run: pytest --html=report.html --self-contained-html
+
+      - name: Save the HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-check-report
+          path: part6/report.html
