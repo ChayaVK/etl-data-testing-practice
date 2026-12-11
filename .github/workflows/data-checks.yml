@@ -22,7 +22,7 @@ jobs:
       - name: Build the source data and run the nightly load
         run: |
           python bank/build_bank.py
-          python bank/etl.py
+          python bank/etl_fixed.py
 
       - name: Run the data checks
         working-directory: part6
