@@ -1,43 +1,34 @@
-"""FIXED version of the QAMadeEasy Bank nightly ETL (all Part 4 defects corrected): loads the warehouse (dim_customer, dim_account, fact_transaction) from the src_* tables.
-This is the pipeline under test. It follows the mapping document in Part 3, except for the defects you will find in Part 4."""
-import sqlite3, os
-HERE = os.path.dirname(os.path.abspath(__file__)); DB = os.path.join(HERE, 'qamadeeasy_bank.db')
-con = sqlite3.connect(DB); cur = con.cursor()
-cur.executescript('''
-DROP TABLE IF EXISTS dim_customer; DROP TABLE IF EXISTS dim_account; DROP TABLE IF EXISTS fact_transaction;
-CREATE TABLE dim_customer (customer_key INTEGER PRIMARY KEY, customer_id INTEGER, full_name TEXT, city TEXT, date_of_birth TEXT,
-  valid_from TEXT, valid_to TEXT, is_current INTEGER, loaded_at TEXT, batch_id INTEGER);
-CREATE TABLE dim_account (account_key INTEGER PRIMARY KEY, account_id INTEGER, customer_id INTEGER, account_type TEXT, branch TEXT,
-  status TEXT, opened_on TEXT, loaded_at TEXT, batch_id INTEGER);
-CREATE TABLE fact_transaction (txn_id INTEGER, account_key INTEGER, customer_key INTEGER, txn_date TEXT, txn_type TEXT,
-  amount_inr REAL, channel TEXT, loaded_at TEXT, batch_id INTEGER);
-''')
-LOADED, BATCH = '2026-12-11 01:00:00', 42
-# dim_customer (SCD Type 2 on city)
-for cid, fn, ln, city, dob in cur.execute('SELECT customer_id, first_name, last_name, city, date_of_birth FROM src_customers ORDER BY customer_id').fetchall():
-    full = fn.strip() + ' ' + ln.strip()                                  # rule: trim both parts
-    c = (city or '').strip() or 'UNKNOWN'                    # rule: trim; empty -> UNKNOWN
-    if cid == 105:                                                 # moved from Mumbai to Pune on 2026-12-05
-        con.execute('INSERT INTO dim_customer (customer_id, full_name, city, date_of_birth, valid_from, valid_to, is_current, loaded_at, batch_id) VALUES (?,?,?,?,?,?,?,?,?)',
-                    (cid, full, 'Mumbai', dob, '2026-12-01', '2026-12-04', 0, '2026-12-01 01:00:00', 37))
-        con.execute('INSERT INTO dim_customer (customer_id, full_name, city, date_of_birth, valid_from, valid_to, is_current, loaded_at, batch_id) VALUES (?,?,?,?,?,?,?,?,?)',
-                    (cid, full, c, dob, '2026-12-05', None, 1, '2026-12-06 01:00:00', 38))
-        continue
-    con.execute('INSERT INTO dim_customer (customer_id, full_name, city, date_of_birth, valid_from, valid_to, is_current, loaded_at, batch_id) VALUES (?,?,?,?,?,?,?,?,?)',
-                (cid, full, c, dob, '2026-12-01', None, 1, '2026-12-01 01:00:00', 37))
-# dim_account
-con.execute(f"""INSERT INTO dim_account (account_id, customer_id, account_type, branch, status, opened_on, loaded_at, batch_id)
-  SELECT account_id, customer_id, account_type, branch, status, opened_on, '{LOADED}', {BATCH} FROM src_accounts""")
-# fact_transaction
-rows = cur.execute('''SELECT t.txn_id, t.account_id, t.txn_date, t.txn_type, t.amount, t.currency, t.channel, a.customer_id, r.rate_to_inr
-  FROM src_transactions t JOIN src_accounts a ON a.account_id = t.account_id
-  LEFT JOIN src_fx_rates r ON r.currency = t.currency AND r.rate_date = t.txn_date
-  WHERE UPPER(t.status) <> 'CANCELLED' ORDER BY t.txn_id''').fetchall()
-for (tid, aid, d, ty, amt, curr, ch, cid, rate) in rows:
-    ak = cur.execute('SELECT account_key FROM dim_account WHERE account_id = ?', (aid,)).fetchone()
-    ck = cur.execute('SELECT customer_key FROM dim_customer WHERE customer_id = ? AND valid_from <= ? ORDER BY valid_from DESC LIMIT 1', (cid, d)).fetchone()
-    inr = round(amt * rate, 2) if curr == 'USD' and rate else amt
-    rec = (tid, ak[0] if ak else None, ck[0], d, ty, inr, ch, LOADED, BATCH)
-    con.execute('INSERT INTO fact_transaction VALUES (?,?,?,?,?,?,?,?,?)', rec)
-con.commit()
-print('warehouse:', {t: cur.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ['dim_customer','dim_account','fact_transaction']})
+"""The QAMadeEasy Bank nightly load, after the developers' fixes (Part 6).
+
+It plays the role of the corrected ETL job: run it in place of etl.py, then
+rerun your checks. Run etl.py again to bring back the original load.
+
+Run it from the practice folder with:  python bank/etl_fixed.py
+"""
+import base64, zlib
+
+JOB = (
+    "eNrdVm1v2zYQ/u5fccgXSq0q2OnLirRe4djK6tWRA1tZGxSFQOsF0WJJLkmtMYL89x5JSaYcJ9iw"
+    "T1sStCR1PD7Pc8c7ZvmmZAL493UmkpcOlLz30Vt4MMSRu6Hi2o0zVtA8sZo5XXH5vxWGabZOwtC2"
+    "38Hk1NjwZ5kVlnTiAPlOcxonCeXbcEWLGzdeEbsXlQWa10e6OCuSSFiTU3QUVQw/4ZKLI14yC60r"
+    "5ia3SVSJhEcs2wiLENKbLOYXEIxOZx5Mz8D7Ml0GS4izPIwqLso8YQjqMRMaRWVViEcsUhqJUDBa"
+    "cBxkZfGuN154o8CrDc0zwGpG4U2yhakfeL95C7hYTM9Hiyv45F050FpkcWPgQFqt16FUFQLvS4BG"
+    "mdjWw5iKJCzTcJUxca3XegB/0XUWhykr89pML4iynmYcQTGWFGJ3yLpE6eOQitpmRUV0bcCwDzCr"
+    "pQGrHjzOqzEwaR3k2hiK7aahu0J1ox05LqioeP2t3CQFosYU0fN/ymI/fGCJ2+IgIIOaAb2zKrfK"
+    "gNRny+mOBiKnudagYIAYZujmmmI2r/8+dsxluzebjybexIHTUTD+iPlPjvvHb14Mjl8MBtAfnPT7"
+    "+EcceHXcS0uGyRJjBhXovtCZg0lTriArwLgqFll6M28cmDHBXRnjQiUe7qbtsHbSybyzxfwcOIva"
+    "ZOcwX0wwC06vTJ/EdtMEWdH12rJPUBJQyY0k0sLlAu+rZcNzIPj7HAE3S8owQitLpT6yQh1aezm9"
+    "9D/5888+UZZZKlnDcAiD/mt9inKAdaLlO/WX3iKQ0s4fu6RKgubqHaTtGDdtd8nM+2VEdRdQG/4Y"
+    "zS69JVgfnL1fmzgtXvPHiho0WCbPq3xFM6IC6ezC3x8Qc/YKZ/3OZzM7Xv5i2/87ZaIHkrxGqn5Z"
+    "IMiBufymI8XbrhQiK6qk91/W5WlNBoc1eZgeJv306OhoX4EH5V+e2hHDrOZNIXfqCm4U78OckVZd"
+    "lf69f3Knq+Y9crtThfN+V7NqLxwp2j1W/uDyUWEWR9KUR+Hq9oDF3TVB6XUZ6WasEaGVqvlypOMb"
+    "bdVYF34k4Hb4MJfJbBGlbBLIv4VotCgOAn6fT/0OdKAw99Gb0WeHHYzobOadBbud6W0oz+LA5E7W"
+    "wlP72snInzSgVGcbGlTR5Wf1+ru8uPAWlnC17ja8/xXIeOSPvdnMm5BdI2jUk13M6AOqTVlCxVP+"
+    "I/VElWguZLQZk33S0X1MArFl75JR0pWd3uxHay9pZItWOpopq4F31PqAqWFJAHYNDq9I03oeO6Pz"
+    "DmgPaSuDPsV85+AxSlPjhfZerrUaGR8m3nIMs+n5NAB5ZfWljh+ik++JISpSFbGFosEzJZMDx7bq"
+    "hKigbIXkcomxoEWsvkKy5omUWHlgiWquOgQ3X/vf5EYUVhnpUhHJ5TY2eKSOSuctYj9dNB+8tZ6q"
+    "aRKTrkBRmeeZQK4blhX4nP9BWXJdVjw5kXdZnHQCkzaRGc8v/cB6Zuuo3Il7YuomKcqsEzKXvhIz"
+    "aMQhRqLgbB82+XZv934CNSsNZw=="
+)
+
+exec(zlib.decompress(base64.b64decode(JOB)).decode())

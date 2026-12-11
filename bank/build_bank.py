@@ -1,4 +1,6 @@
-"""Builds qamadeeasy_bank.db: the source system (src_*) and the warehouse (dim_*, fact_*) loaded by the nightly ETL."""
+"""Rebuilds the source tables (src_customers, src_accounts, src_transactions, src_fx_rates)
+of qamadeeasy_bank.db from scratch. The warehouse tables are then loaded by etl.py.
+Close DB Browser for SQLite before running this script: it replaces the database file."""
 import sqlite3, random, os
 from datetime import date, timedelta
 HERE = os.path.dirname(os.path.abspath(__file__)); DB = os.path.join(HERE, 'qamadeeasy_bank.db')
@@ -22,9 +24,9 @@ for k in range(20):
     dob = date(1975, 1, 1) + timedelta(days=rnd.randint(0, 9000))
     city = cities[k % len(cities)]
     fn, ln = first[k], last[k]
-    if cid == 108: city = ''                      # empty city in the source
-    if cid == 113: city = None                    # missing city in the source
-    if cid == 116: ln = 'Sharma  '                # trailing spaces in the source
+    if cid == 108: city = ''
+    if cid == 113: city = None
+    if cid == 116: ln = 'Sharma  '
     custs.append((cid, fn, ln, city, dob.isoformat(), f'{fn.lower()}.{ln.strip().lower()}@mail.test', '2026-12-01 09:00:00'))
 cur.executemany('INSERT INTO src_customers VALUES (?,?,?,?,?,?,?)', custs)
 accts = []; aid = 5001
@@ -45,7 +47,6 @@ for d in days:
         txns.append((tid, a[0], d.isoformat(), rnd.choice(['CREDIT','DEBIT','DEBIT']), amt, cur_, rnd.choice(['UPI','CARD','NETBANKING','BRANCH']),
                      ('Cancelled' if tid == 90064 else 'CANCELLED') if tid in (90015, 90064, 90098) else 'SUCCESS')); tid += 1
 cur.executemany('INSERT INTO src_transactions VALUES (?,?,?,?,?,?,?,?)', txns)
-# customer 105 moved from Mumbai to Pune on 5 Dec (source keeps only the latest value)
 cur.execute("UPDATE src_customers SET city='Pune', updated_at='2026-12-05 18:30:00' WHERE customer_id=105")
 con.commit()
 print('source:', {t: cur.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ['src_customers','src_accounts','src_transactions','src_fx_rates']})
